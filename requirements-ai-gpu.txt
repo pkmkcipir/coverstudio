@@ -1,0 +1,5 @@
+# Dependensi Opsional untuk Pemisahan Vokal AI Demucs v4 (Disarankan GPU NVIDIA CUDA)
+# Jalankan: pip install -r requirements-ai-gpu.txt
+torch>=2.2.0
+torchaudio>=2.2.0
+demucs>=4.0.1

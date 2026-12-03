@@ -1,0 +1,23 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Build & Packaging Outputs
+build/
+dist/
+installer_output/
+*.spec.bak
+
+# Secrets & Local Config
+.env
+settings.json
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
