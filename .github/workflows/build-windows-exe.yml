@@ -1,0 +1,145 @@
+name: Build CoverStudio Pro AI (.EXE Windows 11)
+
+on:
+  push:
+    branches: ["main", "master"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bundle_ffmpeg:
+        description: "Sertakan FFmpeg statis asli di dalam installer .exe (siap pakai tanpa instal FFmpeg terpisah)"
+        type: boolean
+        default: true
+      create_release:
+        description: "Terbitkan otomatis ke halaman GitHub Releases"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag versi rilis (contoh: v1.0.1 — dipakai jika create_release aktif)"
+        type: string
+        default: "v1.0.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    name: Build Windows 11 x64 (.EXE & Installer)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instal Dependensi Python & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Unduh & Verifikasi FFmpeg Statis Asli Windows x64 (Bukan Shim)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "build_ffmpeg" | Out-Null
+          $zipPath = "build_ffmpeg/ffmpeg-essentials.zip"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "build_ffmpeg/extracted" -Force
+
+          $realFfmpeg = Get-ChildItem -Path "build_ffmpeg/extracted" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $realFfmpeg) {
+            throw "Gagal menemukan ffmpeg.exe statis di arsip Gyan.dev!"
+          }
+          if ($realFfmpeg.Length -lt 10MB) {
+            throw "Ukuran ffmpeg.exe terlalu kecil ($($realFfmpeg.Length) bytes) — bukan binary statis!"
+          }
+
+          Copy-Item -Path $realFfmpeg.FullName -Destination "build_ffmpeg/ffmpeg.exe" -Force
+          $ffVer = & "build_ffmpeg/ffmpeg.exe" -version
+          if ($LASTEXITCODE -ne 0) {
+            throw "FFmpeg statis gagal diverifikasi! ExitCode: $LASTEXITCODE"
+          }
+          $ffVer | Select-Object -First 2
+          "$(Resolve-Path 'build_ffmpeg')" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Jalankan Pengujian Otomatis Engine Audio
+        shell: pwsh
+        run: |
+          python -m compileall -q src tests
+          python tests/test_engine.py
+
+      - name: Kompilasi CoverStudioPro.exe (PyInstaller)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean packaging/CoverStudioPro.spec
+          if (-not (Test-Path "dist/CoverStudioPro/CoverStudioPro.exe")) {
+            throw "CoverStudioPro.exe gagal dibuat!"
+          }
+
+      - name: Bundel & Uji FFmpeg Statis di Dalam Paket Aplikasi
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_ffmpeg }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/CoverStudioPro/bin" | Out-Null
+          Copy-Item -Path "build_ffmpeg/ffmpeg.exe" -Destination "dist/CoverStudioPro/bin/ffmpeg.exe" -Force
+          $bundled = Get-Item "dist/CoverStudioPro/bin/ffmpeg.exe"
+          Write-Host "FFmpeg statis dibundel: $($bundled.FullName) ($([math]::Round($bundled.Length / 1MB, 1)) MB)"
+          $bundledVer = & $bundled.FullName -version
+          if ($LASTEXITCODE -ne 0) {
+            throw "FFmpeg yang dibundel gagal dijalankan! ExitCode: $LASTEXITCODE"
+          }
+          $bundledVer | Select-Object -First 1
+
+      - name: Kemas Versi Portable (.ZIP)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "installer_output" | Out-Null
+          Compress-Archive -Path "dist/CoverStudioPro/*" -DestinationPath "installer_output/CoverStudioPro_Portable_Win11_x64.zip" -Force
+
+      - name: Bangun Installer Windows 11 (.EXE via Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+
+          if (-not $iscc) {
+            throw "Inno Setup 6 (ISCC.exe) tidak ditemukan di runner."
+          }
+
+          & $iscc "packaging/CoverStudioPro_Setup.iss"
+          Get-ChildItem "installer_output"
+
+      - name: Unggah Artefak Installer & Portable (.EXE + .ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: CoverStudioPro-Windows11-x64
+          path: |
+            installer_output/CoverStudioPro_Setup_Win11_x64.exe
+            installer_output/CoverStudioPro_Portable_Win11_x64.zip
+          retention-days: 30
+
+      - name: Terbitkan GitHub Release Otomatis
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          name: "CoverStudio Pro AI ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }} (Windows 11 x64)"
+          generate_release_notes: true
+          files: |
+            installer_output/CoverStudioPro_Setup_Win11_x64.exe
+            installer_output/CoverStudioPro_Portable_Win11_x64.zip
